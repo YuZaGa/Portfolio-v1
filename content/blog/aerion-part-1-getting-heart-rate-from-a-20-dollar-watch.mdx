@@ -1,0 +1,183 @@
+---
+title: "Aerion Part 1: My $20 Watch Was Holding My Heart Rate Hostage"
+date: "2026-12-01"
+summary: "A $20 Redmi Watch 2 Lite, one ONE_SHOT flag in Gadgetbridge, and a stubborn plan to get live heart rate onto my phone."
+tags: ["Android", "Hardware", "Health"]
+excerpt: "My indoor bike is dumb, my Redmi Watch 2 Lite is three years old, and this is my nth attempt to get fit. Part 1 is about the smallest, most annoying problem of the whole project: getting one live heart rate reading per second off the watch and onto my phone. The watch could do it all along. One ONE_SHOT flag in Gadgetbridge was hanging up after the first packet."
+featured: true
+homeFeatured: true
+coverImage: "/images/aerion/cover.png"
+related:
+  - "aerion-part-2-one-day-of-vibecoding-a-cycling-cockpit"
+  - "aerion-part-3-training-and-sleep-model"
+  - "aerion-part-4-esp32-smart-bike-coming-soon"
+  - "lockedin-attention-operating-system"
+---
+
+# Aerion Part 1: My $20 Watch Was Holding My Heart Rate Hostage
+
+This is the story of how I took a three-year-old, $20 Redmi Watch 2 Lite, a day of vibecoding, and a hobby ESP32 sensor idea, and used them to turn my indoor dumb bike into something that pretends to be smart. It is also my nth attempt to get fit. I have lost count of the previous attempts. Somewhere between the stationary bike that measures nothing and the watch that measures everything except my willingness to wake up at 6 AM, I got annoyed enough to open Android Studio.
+
+The ESP32 part is coming in Part 4. It is not built yet, and I refuse to pretend otherwise. For now, the problem was smaller and much more annoying. My watch could show my heart rate on its own tiny screen. It just refused to send a live stream to my phone.
+
+That one missing stream kept the whole project from happening.
+
+![Aerion home dashboard](/images/aerion/cover.png)
+
+## The Problem: A Watch That Only Shows Off to Itself
+
+I wanted to get on an indoor bike, watch my heart rate on a tablet in front of me, and stay in a target zone without squinting at my wrist. If you have ever tried to do Zone 2 training, you know the drill. You are supposed to be working hard enough to improve, but not so hard that you turn every session into a recovery debt. The watch display is the size of a postage stamp. The phone app that came with it was not built for a cycling cockpit. I did not want another subscription. I wanted a number on a big screen.
+
+The Redmi Watch 2 Lite clearly had the sensor. It showed live heart rate locally. So why couldn't I get that data out?
+
+My first guess was that the watch firmware was locked down or the protocol was private in a way that made it impossible. I spent a while poking at apps and feeling sorry for myself. Then I remembered that the open-source community has already reverse-engineered a ridiculous number of wearable protocols, and one of the biggest names there is [Gadgetbridge](https://codeberg.org/Freeyourgadget/Gadgetbridge).
+
+If Gadgetbridge already knew how to talk to this watch, I could use it as a test bench.
+
+## Borrowing Gadgetbridge as a Translator
+
+I cloned Gadgetbridge, paired the watch, pulled the auth key from the Mi Fitness logs, and started reading `logcat`. The watch speaks the Xiaomi BLE V1 encrypted protocol. It uses a specific service UUID, a set of command characteristics, an auth handshake, encrypted packets, and protobuf payloads. Gadgetbridge already had parsers for the watch's health files and activity data. I did not want to rewrite all of that from scratch, and I was not going to pretend I could.
+
+The basic GATT setup is below. Once you know what to look for, it looks almost innocent.
+
+<table>
+  <thead>
+    <tr>
+      <th>UUID</th>
+      <th>What it does</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><code>0000fe95-0000-1000-8000-00805f9b34fb</code></td>
+      <td>Xiaomi BLE service</td>
+    </tr>
+    <tr>
+      <td><code>00000051-0000-1000-8000-00805f9b34fb</code></td>
+      <td>Command read characteristic. This is where the interesting packets come from.</td>
+    </tr>
+    <tr>
+      <td><code>00000052-0000-1000-8000-00805f9b34fb</code></td>
+      <td>Command write characteristic. This is how the phone sends requests to the watch.</td>
+    </tr>
+    <tr>
+      <td><code>00000053-0000-1000-8000-00805f9b34fb</code></td>
+      <td>Activity data characteristic</td>
+    </tr>
+    <tr>
+      <td><code>00000055-0000-1000-8000-00805f9b34fb</code></td>
+      <td>Data upload characteristic</td>
+    </tr>
+    <tr>
+      <td><code>00002902-0000-1000-8000-00805f9b34fb</code></td>
+      <td>CCCD descriptor for enabling notifications</td>
+    </tr>
+  </tbody>
+</table>
+
+I paired the watch, watched the packets flow, and got stuck in the same place every beginner gets stuck: I could see a single reading, but not a stream. The watch was sending real-time stats. They arrived, they looked correct, and then nothing. No next packet.
+
+Then I found the line in Gadgetbridge that made me laugh out loud.
+
+## The One-Line Bug: ONE_SHOT
+
+Inside Gadgetbridge's `XiaomiHealthService`, the real-time stats request was marked with `ONE_SHOT: true`. It sent the command, read one packet from the response listener, and immediately closed the listener. The code was treating a live stream like a one-time request. The watch hardware was capable of streaming continuously. The app was just hanging up after the first reading.
+
+The watch was fine. The app was hanging up after the first date.
+
+I patched `XiaomiHealthService` to keep the listener open, added a quick `LiveHeartRateActivity` with Zone 2 color feedback, and put it on my phone. A second later, readings started coming in every second. I felt like a wizard who had just hotwired a spaceship, except I hadn't touched a soldering iron yet and the spaceship was a fitness watch from a discount bin.
+
+That was the whole trick. One flag that made a piece of software treat a stream like a stream.
+
+I could have stayed inside my patched Gadgetbridge fork forever. It would have worked, in the same way that living inside a crowded group house works if you never need to invite anyone over. Gadgetbridge is a huge multi-device app built for a different purpose. I wanted a clean cycling cockpit. Maintaining a fork for one custom screen made no sense.
+
+So I pulled out the proven Xiaomi protocol layer and built a new Kotlin app around it.
+
+## The Solution: A Small BLE Client That Doesn't Hang Up
+
+Aerion's BLE client handles one job well: connect to the watch, authenticate, and keep a one-second heart rate stream alive. The full sequence is connect, negotiate MTU, enable CCCD notifications, run the auth handshake, and send the command that starts real-time stats.
+
+The command itself is a protobuf message. The real-time start and stop subtypes live in the client alongside the event subtype that delivers the readings:
+
+```kotlin
+fun startRealtimeStats() {
+    if (_connectionState.value != WatchConnectionState.CONNECTED || _isRealtimeStreaming.value) return
+    val cmd = XiaomiProto.Command.newBuilder()
+        .setType(HEALTH_COMMAND_TYPE)
+        .setSubtype(CMD_REALTIME_STATS_START)
+        .build()
+    _isRealtimeStreaming.value = true
+    sendCommand(cmd)
+}
+
+fun stopRealtimeStats() {
+    if (!_isRealtimeStreaming.value) return
+    val cmd = XiaomiProto.Command.newBuilder()
+        .setType(HEALTH_COMMAND_TYPE)
+        .setSubtype(CMD_REALTIME_STATS_STOP)
+        .build()
+    _isRealtimeStreaming.value = false
+    sendCommand(cmd)
+}
+```
+
+The client exposes its state as Kotlin `StateFlow`s: connection state, live stats, whether the stream is active, scan results, battery, worn status, sleep status, health sync progress. The UI can observe those flows and draw whatever the current state is. I do not have to pass callbacks around like hot potatoes or hope a screen is mounted when a packet arrives.
+
+The live stats event gives me heart rate and steps. While a ride is running, heart rate updates every second. Steps are less helpful on a stationary bike, but they come along for the ride.
+
+There is also a boring hardware constraint I had to accept. The watch firmware caps passive background heart rate sampling at about one minute. If you want roughly one-second readings, you need an active live session. That is not a bug in my code. It is how the watch is designed. For a cycling cockpit, an active session is the right mode anyway because the user is on the bike and looking at the screen.
+
+## The Health Data Beyond the Live Stream
+
+The live heart rate stream is the flashy part, but the watch also stores health history: activity summaries, sleep records, workouts, and spot checks. Aerion fetches those files over the same BLE connection, acknowledges them, and runs them through parsers that produce real data instead of invented sample rows. I can request today's sync, ask for older files, and track which files have already been finalized.
+
+<table>
+  <thead>
+    <tr>
+      <th>Data</th>
+      <th>How it reaches the phone</th>
+      <th>Roughly how often</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>Live heart rate and step stats</td>
+      <td>Active BLE session. Send the real-time stats command and listen for the response events.</td>
+      <td>About once per second while streaming</td>
+    </tr>
+    <tr>
+      <td>Daily activity, sleep, and workouts</td>
+      <td>Watch health files fetched over BLE and decoded by parsers ported from Gadgetbridge.</td>
+      <td>Whenever the watch saves a new file and I sync</td>
+    </tr>
+    <tr>
+      <td>Battery, worn status, sleep status, charging state</td>
+      <td>Watch state commands and notifications exposed through the BLE client.</td>
+      <td>As the watch reports changes</td>
+    </tr>
+  </tbody>
+</table>
+
+The client handles chunked encrypted packets, auth sessions, scanning, MTU negotiation, and command queues. This is the part where open-source attribution matters. The Xiaomi protocol layer, parsers, and protobuf schemas are ported from Gadgetbridge. Aerion is licensed under AGPL-3.0 and includes a `NOTICE` file with the exact attribution. I did not reverse-engineer the protocol from scratch, and I am not going to act like I did.
+
+## What About the ESP32 and the "Smart Bike" Part?
+
+Not built yet. That is the point of Part 4.
+
+Right now, Aerion gets heart rate from the watch. My indoor bike is still a dumb piece of metal with pedals. It doesn't know my cadence. It doesn't know my speed. It doesn't know my resistance. It is emotionally supportive only in the sense that it doesn't complain.
+
+The planned ESP32 sensor will be the hardware chapter that makes the bike itself part of the data loop. I am leaving it for last because the software, the stats, and the sleep model need to exist first, and because I want the hardware part to be a real build log, not a wish list. Part 4 will be about the sensor, the bike integration, and what actually goes wrong when I try to attach electronics to something that shakes.
+
+## What I Took Away From Part 1
+
+A few lessons stayed with me after this part of the project.
+
+**Read the traffic before guessing.** I assumed the watch was locked down. The watch was fine. It was sending exactly what I needed. The bug lived in the code that asked for it and then hung up after one packet.
+
+**One line can be the whole bug.** `ONE_SHOT: true` was the entire reason this looked impossible. Once I saw that flag, the problem stopped being a firmware mystery and became a small patch.
+
+**Licensing is part of the architecture.** Reusing Gadgetbridge saved me from rewriting a protocol I did not understand yet. It also means Aerion inherits AGPL-3.0 obligations and attribution. That trade was worth it. Standing on a proven open-source implementation is much better than reinventing a wearable protocol badly.
+
+**A raw heart rate stream is not a product.** Getting a number into `logcat` every second feels amazing for about four minutes. Then you realize you need a screen, a timer, zones, storage, routes, and an app that doesn't crash when Android gets bored of your background process.
+
+That is Part 2: taking one day of vibecoding, turning the stream into an actual cycling cockpit, and discovering all the ways an Android app can die while you are mid-ride. The code is on [GitHub](https://github.com/YuZaGa/Aerion).

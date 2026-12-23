@@ -1,0 +1,96 @@
+---
+title: "Aerion Part 4: The ESP32 Smart Bike Upgrade Is Coming Soon"
+date: "2026-12-20"
+summary: "The last piece of the build: adding an ESP32 sensor to turn the dumb indoor bike into a proper smart bike."
+tags: ["Android", "Hardware", "Health"]
+excerpt: "The watch handles heart rate, Aerion handles the cockpit, and my indoor bike still doesn't know anything is happening. Part 4 is the hardware chapter I haven't built yet: a hobby ESP32 sensor to turn the dumb bike into a smart bike and feed the rest of the ride into Aerion. Here is the plan, what is already done, and why this one is last."
+featured: false
+related:
+  - "aerion-part-1-getting-heart-rate-from-a-20-dollar-watch"
+  - "aerion-part-2-one-day-of-vibecoding-a-cycling-cockpit"
+  - "aerion-part-3-training-and-sleep-model"
+  - "lockedin-attention-operating-system"
+---
+
+# Aerion Part 4: The ESP32 Smart Bike Upgrade Is Coming Soon
+
+This post is a placeholder with a purpose. I am writing it now so the series has a proper finish line and so I cannot quietly pretend the hardware chapter does not exist.
+
+Parts 1 through 3 are already published:
+
+<table>
+  <thead>
+    <tr>
+      <th>Part</th>
+      <th>Topic</th>
+      <th>Status</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>Part 1</td>
+      <td>Getting live heart rate off a three-year-old Redmi Watch 2 Lite over BLE</td>
+      <td>Published</td>
+    </tr>
+    <tr>
+      <td>Part 2</td>
+      <td>Vibecoding the Aerion cycling cockpit in Kotlin and Jetpack Compose</td>
+      <td>Published</td>
+    </tr>
+    <tr>
+      <td>Part 3</td>
+      <td>Training analytics and the 388 KB on-device sleep staging model</td>
+      <td>Published</td>
+    </tr>
+    <tr>
+      <td>Part 4</td>
+      <td>ESP32 sensor to make the dumb bike smart</td>
+      <td>Coming soon</td>
+    </tr>
+  </tbody>
+</table>
+
+## What Is Already Done
+
+The software half exists. Aerion is an offline Android app with a live heart rate stream from the watch, a local SQLite database, a ride cockpit with zones and GPX routes, crash-safe ride checkpoints, history, exports, training load estimates, and an on-device sleep model. It works without accounts, cloud sync, or analytics.
+
+The watch part is handled. The phone part is handled. The app part is handled. That leaves the one object in the room that still has no idea it is part of a technology project.
+
+The bike.
+
+## What Is Missing: The Bike Itself
+
+My indoor bike is dumb. It has pedals, resistance settings, and a frame that makes a threatening noise when I go too hard. It does not know my cadence. It does not know my speed. It does not know how much resistance I am actually pushing against. It definitely does not know what heart rate zone I am in.
+
+Right now Aerion is a very committed heart rate diary with a cycling interface. It can tell me my heart is working. It cannot tell me what the bike is doing. The ESP32 build is meant to fix that.
+
+The plan is a hobby ESP32 sensor setup that reads what the bike is actually doing and sends that data to the phone. Then Aerion can show bike data next to heart rate, log it with the ride, and use it in the cockpit instead of pretending resistance levels and distance are just UI ideas. I am still deciding the exact sensing setup and the cleanest way to mount it. This is the part where a project goes from "I can write this on my laptop" to "why is there a jumper wire in my shoe".
+
+## Why the ESP32 Part Is Last
+
+It is last for a few practical reasons.
+
+**The watch came first because heart rate is the core signal.** Without a live heart rate stream there is no cockpit worth building. The watch was already on my wrist. The bike was already dumb. I needed the data before I needed more data.
+
+**The app needed somewhere to put bike data.** Building the ESP32 feed first would have produced a stream going into an empty room. Aerion already has the cockpit, local database, ride records, and export paths. When the sensor starts reporting, there is a place for it to live.
+
+**The training model needed time.** Part 3 was about making the numbers useful. The ESP32 is the hardware finale that adds more data to the same system. It makes more sense as the closing chapter than as the opening one.
+
+**I wanted the hardware post to be real.** It would be easy to write a wish list with a pinout diagram and call it a build. I would rather wait until the sensor is on the bike, the app is reading it, and I have at least one stupid failure to explain. That post will be much better.
+
+## What Part 4 Will Cover
+
+When the build is done, Part 4 will cover:
+
+- The ESP32 board and sensor choices, including what I picked and why.
+- How the sensor mounts on the dumb bike without destroying the bike or my dignity.
+- How the ESP32 talks to the phone and what data format Aerion expects.
+- What changes in the cockpit and history when the bike starts reporting real numbers.
+- The cost, the failures, the wiring mistakes, and whether the bike feels any smarter to ride.
+- The final test: turning my indoor dumb bike into a smart bike with a three-year-old $20 watch, a day of vibecoding, and a hobby sensor.
+
+If it works, great. The bike becomes smart, Aerion gets richer data, and my nth attempt to get fit gets a new toy to keep me interested. If it does not work, I will write that post instead, with diagrams of what burned. Either way, content.
+
+## Meanwhile
+
+The app and the sleep research are already on [GitHub](https://github.com/YuZaGa/Aerion). If you want the watch extraction story, start with Part 1. If you want the app build, Part 2. If you want the training and sleep model, Part 3. Part 4 will replace this placeholder once the ESP32 is actually connected, measured, and probably briefly on fire.

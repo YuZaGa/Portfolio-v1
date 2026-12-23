@@ -1,0 +1,278 @@
+---
+title: "Aerion Part 3: I Built a Sleep Model That Fits in 388 KB and Runs on My Phone"
+date: "2026-12-12"
+summary: "How I turned heart rate and sleep signals into on-device training analytics, a 388 KB sleep model, and a head-to-head with Mi Fitness."
+tags: ["Android", "AI", "Health"]
+excerpt: "A heart rate graph is not a fitness plan. Part 3 is where I tried to make Aerion say something useful: HR zones, TRIMP, cardiac drift, weekly load, and a pure-Kotlin sleep staging model I had to fix twice. It ships as a 388 KB asset and runs fully offline. It is also not a medical device, and I am going to keep saying that."
+featured: true
+homeFeatured: true
+coverImage: "/images/aerion/dec19-graph.png"
+related:
+  - "aerion-part-1-getting-heart-rate-from-a-20-dollar-watch"
+  - "aerion-part-2-one-day-of-vibecoding-a-cycling-cockpit"
+  - "aerion-part-4-esp32-smart-bike-coming-soon"
+  - "lockedin-attention-operating-system"
+---
+
+# Aerion Part 3: I Built a Sleep Model That Fits in 388 KB and Runs on My Phone
+
+Part 1 got live heart rate off a three-year-old $20 watch. Part 2 put it on a screen so I could stare at it while pedaling on a stationary bike. Part 3 is the part where the numbers have to start meaning something. Otherwise I have built a very elaborate speedometer for a bike that does not move.
+
+This is also the part of my nth attempt to get fit where I had to admit that training is not just riding harder. If I sleep like a raccoon and recover poorly, my resting heart rate tells the story before my legs do. I wanted Aerion to show me that story without a subscription, a cloud account, or a fake AI coach that tells me to "listen to my body" and then tries to sell me electrolytes.
+
+So I built two things. One is an analytics layer that turns heart rate samples into zone time, load, drift, and trends. The other is a sleep staging model that runs on-device, offline, in pure Kotlin, and fits in a 388 KB asset. The first one was mostly math and discipline. The second one humbled me.
+
+## The Problem: Data Is Not a Fitness Plan
+
+A raw heart rate stream tells you what your heart is doing right now. It does not tell you:
+
+- Whether you spent the ride in the zone you were supposed to be in.
+- Whether your heart rate is drifting up at the same resistance.
+- Whether your weekly load is creeping into "ambitious" territory.
+- Whether your resting heart rate is trending up because you are training hard or because you slept four hours and ate dinner at midnight.
+- Whether you actually slept, or just lay still with your eyes closed while your brain ran a meeting.
+
+Most fitness apps solve this by showing you a dashboard and then charging eight dollars a month to keep looking at it. They also want to upload your health data to a server. I did not want that. The data is already on my phone. The calculations are not that heavy. There is no reason for a server to be involved.
+
+The other problem was the watch itself. The Redmi Watch 2 Lite sends sleep data, but it does not send sleep stage packets that say "this is deep sleep, this is REM." What it does send is 1 Hz motion, heart rate, and sparse RR interval data. The original Xiaomi-derived stage engine I had pulled in was proprietary and wake-blind in testing. That means it could miss me lying awake at 3 AM and call it deep sleep. Bold. Very confident. Completely useless.
+
+So I removed it and built my own.
+
+## First Layer: Zones and Honest Math
+
+The first set of features is mostly arithmetic, which is my favorite kind of feature because I can explain it on a napkin and check it with a unit test.
+
+The target range uses a Karvonen heart rate reserve estimate. Take resting heart rate and max heart rate, find the reserve, and set a Zone 2 target at roughly 60 to 70 percent of that reserve. If resting is 55 and max is 185, the reserve is 130. Sixty percent of that is 78, plus the resting 55 gives 133. Seventy percent gives 146. That is the starting range, and the user can adjust it. It is an estimate built on two numbers that might be wrong. The UI treats it like a range, not a law from heaven.
+
+From the one-second samples I can count how long I spent below target, inside target, and above target. I can also compute cardiac drift, which in this app is a simple approximation: compare average heart rate in the first half of the ride with average heart rate in the second half, and show the percentage change. It is not a lab test for aerobic decoupling. It is a trend signal. If it goes up a lot at the same resistance and effort, something is happening, and I should look at sleep, heat, hydration, or whether I am just having a rough day.
+
+TRIMP is a zone-weighted training impulse estimate. Time below target counts as 1 times, time in target counts as 2 times, and time above target counts as 3.5 times. Those weights are not magic. They are a practical way to turn minutes in zones into one number that captures how much stress a session puts on me.
+
+The important rule is that every estimate stays labeled as an estimate. In the UI, a TRIMP value says it is estimated. Cardiac drift says it is an approximation. Zone time from one-second samples is labeled as measured from the samples. Sleep stages from the model are predictions.
+
+<table>
+  <thead>
+    <tr>
+      <th>Metric</th>
+      <th>How Aerion calculates it</th>
+      <th>How the UI treats it</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>Target heart rate range</td>
+      <td>Karvonen reserve: resting HR plus 60 to 70 percent of the gap between resting and max HR</td>
+      <td>Starting estimate, user adjustable</td>
+    </tr>
+    <tr>
+      <td>Time below, in, and above target</td>
+      <td>Bucket each 1 Hz heart rate sample against the target range</td>
+      <td>Measured from samples</td>
+    </tr>
+    <tr>
+      <td>Cardiac drift</td>
+      <td>Percent change in average heart rate from the first half of the ride to the second half</td>
+      <td>Derived estimate, shown as a trend signal</td>
+    </tr>
+    <tr>
+      <td>TRIMP</td>
+      <td>Zone-weighted minutes: below target times 1, in target times 2, above target times 3.5</td>
+      <td>Clearly labeled estimate</td>
+    </tr>
+    <tr>
+      <td>Sleep stages</td>
+      <td>On-device model over motion, HR, RR features, and time context with Viterbi smoothing</td>
+      <td>Model prediction, not a medical measurement</td>
+    </tr>
+  </tbody>
+</table>
+
+![Aerion trends screen](/images/aerion/trends.png)
+
+The Trends screen turns those numbers into comparisons: average heart rate bars, a 28-day consistency heatmap, Ride A and Ride B comparison, rolling resting heart rate, sleep trends, and aerobic efficiency estimates. The point is not to have a wall of charts. The point is to answer "is this working?" without lying to myself.
+
+## The Sleep Problem: A Watch That Won't Say "REM"
+
+Sleep was the harder part, and not because the math was impossible.
+
+The watch sends raw signals, but it does not label stages. The old Xiaomi-derived engine was proprietary and wake-blind in testing. It also did not match what I wanted from a local-first app: I wanted something I could inspect, train, evaluate, and ship inside the Android app without a Python server or a TFLite runtime.
+
+The constraints were tight and honestly kind of fun:
+
+- It has to run on the phone, offline.
+- It has to use only the data the watch actually provides: 1 Hz motion, heart rate, and sparse RR intervals.
+- It has to be deterministic. No network call, no LLM, no random seed changing the answer.
+- It has to be small enough to ship as a normal app asset.
+- It has to have a fallback if the model fails to load.
+- It has to be honest about its limitations.
+
+That last constraint ruled out a lot of fun but irresponsible ideas. A sleep model trained on public research data is not a medical device. I can use it to notice patterns. I should not use it to diagnose anything, and neither should anyone reading this post.
+
+## Building Aerion Sleep v1.2
+
+The final model is a compact gradient-boosted tree ensemble. There are four classes: Wake, Light, Deep, and REM. It trains 300 trees per class, each with 31 leaves, at a 0.05 learning rate, using 127 features built over 60-second epochs. The features cover motion at multiple time scales, heart rate patterns, RR-derived signal, time-of-night context, and missingness. Missing inputs are handled explicitly with NaN defaults instead of silently becoming zero and pretending everything is fine.
+
+The per-epoch class probabilities get smoothed by a 4 by 4 Viterbi decoder with a transition penalty. Without that, the raw predictions can flicker between stages every minute, which looks less like a sleep hypnogram and more like a confused lightning storm. The Viterbi step learns that transitions are not equally likely.
+
+The whole thing is exported to an ASM1 binary format, gzipped, and shipped as `aerion_sleep_v1_2.bin`. It is 388,003 bytes. That is the entire model asset. There is no TFLite, no native library, no Python interpreter, and no cloud endpoint. The app includes a pure-Kotlin loader and tree walker that reads the binary, computes class probabilities, and runs the Viterbi decoder.
+
+If the model asset fails to load, the app falls back to a pure-Kotlin heuristic estimator. The fallback takes cleaned RR intervals, watch HR, motion bursts, and a conservative sleep-cycle prior, builds simple emission scores for Deep, Light, REM, and Awake, and smooths them with a small Viterbi decoder over one-minute epochs. It is not as good as the trained model. It is better than blanking the screen or crashing.
+
+The two layers are also separated cleanly. `CompactSleepModel` knows about the ASM1 format, tree traversal, feature names, and Viterbi decoding. `SleepModelV11` handles the Android asset name and the frozen 127-feature schema. `SleepStageEstimator` is the heuristic fallback. Each can be tested without the other.
+
+## Why v1.2 Replaced v1.1
+
+The first trained model, v1.1, had an annoying failure mode on real Redmi recordings. On the December 18 night, it predicted a 68-minute opening Wake block and almost an hour of Wake in the first hour. The actual watch sleep clip starts at the `fall_asleep` boundary, not at the start of a full BIDSleep night. BIDSleep training nights included leading pre-sleep Wake epochs, so feature time zero carried an opening-hour Wake prior that did not match what the watch was feeding the app. The model was doing exactly what it was trained to do, which is the most annoying way for a model to be wrong.
+
+v1.2 fixes that by trimming every BIDSleep training night to start at its first valid sleep epoch. Now feature time zero matches the watch's sleep onset boundary. I also compared two motion quantization schemes on the same five-fold subject-wise GroupKFold BIDSleep splits: `fixed_enmo` and `redmi_quantile`. The selected configuration used `fixed_enmo` with `sqrt` class weighting and a Viterbi lambda of 0.25. The lambda sweep used BIDSleep out-of-fold predictions only. Walch stayed evaluation-only so I would not tune my way into a nice-looking number.
+
+I also checked whether removing the six `ctx_*` session-position features would simplify the model. It made BIDSleep kappa worse by 0.073 and collapsed Deep and REM predictions. So those context features stayed. That was a useful reminder that "fewer features" is not automatically "better model", especially for sleep stages where position in the night carries real signal.
+
+<table>
+  <thead>
+    <tr>
+      <th>Metric on trimmed-onset Walch zero-shot</th>
+      <th>v1.1</th>
+      <th>v1.2</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>Cohen's kappa</td>
+      <td>0.3959</td>
+      <td>0.4214</td>
+    </tr>
+    <tr>
+      <td>Accuracy</td>
+      <td>60.22%</td>
+      <td>62.78%</td>
+    </tr>
+    <tr>
+      <td>Wake precision / F1</td>
+      <td>0.424 / 0.320</td>
+      <td>0.730 / 0.365</td>
+    </tr>
+    <tr>
+      <td>WASO mean absolute error</td>
+      <td>16.23 min</td>
+      <td>15.06 min</td>
+    </tr>
+    <tr>
+      <td>Deep / Light / REM MAE</td>
+      <td>50.7 / 70.6 / 50.3 min</td>
+      <td>47.4 / 66.1 / 49.0 min</td>
+    </tr>
+  </tbody>
+</table>
+
+![Aerion sleep stages](/images/aerion/sleep.png)
+
+On BIDSleep's five-fold subject-wise cross validation, the exact same trimmed evaluation subset went from 0.4049 kappa for frozen v1.1 to 0.4200 for v1.2. Different row sets are not directly comparable, so I am putting the matched comparison here instead of waving the biggest number around. The real win was fixing the mismatch between training time zero and the watch's sleep clip boundary. That is also why v1.2 removed the opening-hour Wake block on the December 18 recording and made the output match the app's input boundary.
+
+The caveat is non-negotiable. These numbers come from research-grade validation against EEG or PSG-derived labels on public datasets. They are not medical-grade. Accuracy on real Redmi Watch recordings has not been validated against PSG, and the real Redmi outputs I generated are sanity checks without ground truth. They were not used for tuning, and they do not prove the model is clinically right. The scripts, reports, model metadata, and evaluation tables live under `sleep-research/aerion-sleep-v1.2/` in the repo so anyone can inspect them and rerun the pipeline.
+
+## Update: Same Watch, Same Night, Two Sleep Algorithms
+
+I did not plan to turn Dec 19 into a sleep-model bake-off, but the opportunity was too good to ignore. I pulled the raw sleep file off the tablet with ADB, exported the same night from Mi Fitness, and put both results next to the raw signals from the watch. Same watch. Same night. Same raw file. Two very different pictures.
+
+The raw file has no sleep-stage labels at all. It contains 315 one-minute heart rate samples, 1 Hz motion packets, 32 RR interval packets, and 24 respiration packets. No SpO2 section, no Xiaomi stage summary, no stage timeline. Both apps are interpreting the same signals.
+
+Both agreed on the sleep window: 04:42 to 10:04. Everything after that gets interesting.
+
+<table>
+  <thead>
+    <tr>
+      <th>Metric</th>
+      <th>Mi Fitness</th>
+      <th>Aerion Sleep v1.2</th>
+      <th>Raw watch signals</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>Sleep window</td>
+      <td>04:42 to 10:04</td>
+      <td>04:42 to 10:04</td>
+      <td>04:42 to 10:04, 322 minutes</td>
+    </tr>
+    <tr>
+      <td>Deep</td>
+      <td>2h 03m, 39%</td>
+      <td>1h 33m, 32%</td>
+      <td>Long motionless stretches with steady 64 to 69 bpm HR support quiet NREM, but cannot separate Deep from Light reliably</td>
+    </tr>
+    <tr>
+      <td>Light</td>
+      <td>2h 15m, 42%</td>
+      <td>1h 48m, 38%</td>
+      <td>Plausible</td>
+    </tr>
+    <tr>
+      <td>REM</td>
+      <td>1h, 19%</td>
+      <td>1h 26m, 30%</td>
+      <td>REM-like windows around 05:40 and 07:20, and again around 08:33 to 09:13. Final 6m REM block is weak</td>
+    </tr>
+    <tr>
+      <td>Awake</td>
+      <td>1 wake-up, 4m</td>
+      <td>35m across two blocks</td>
+      <td>Brief HR spike at 07:16 to 93 bpm, then 183 seconds of movement from 09:26 to 09:58, peaking at 96 bpm</td>
+    </tr>
+    <tr>
+      <td>Total sleep</td>
+      <td>5h 18m</td>
+      <td>4h 47m</td>
+      <td>5h 22m window with clear restlessness near the end</td>
+    </tr>
+  </tbody>
+</table>
+
+![Aerion Sleep v1.2 stage timeline and heart rate for Dec 19](/images/aerion/dec19-graph.png)
+
+![Mi Fitness sleep stage graph for the same night](/images/aerion/mifitness-graph.png)
+
+<figure className="my-8 text-center">
+  <img src="/images/aerion/mifitness-stages.png" alt="Mi Fitness sleep stage totals for the same night" className="w-[320px] max-w-full mx-auto rounded-xl border border-gray-700" />
+  <figcaption className="mt-2 text-xs font-mono opacity-70">Mi Fitness stage totals for the same night</figcaption>
+</figure>
+
+### Where Mi Fitness looks optimistic
+
+Mi Fitness reports one wake-up lasting 4 minutes. That makes the night look almost spotless: 5h 18m asleep out of a 5h 22m window.
+
+The raw watch data is less polite. It has a sharp heart rate jump to 93 bpm at 07:16, then a much bigger stretch of movement between 09:26 and 09:58. In that final stretch, 116 seconds of movement happen between 09:32 and 09:42, another 65 seconds between 09:42 and 09:52, and heart rate climbs to 96 bpm. That does not look like four minutes of brief wakefulness. It looks like a proper wake-up with a lot of tossing around.
+
+### Where Aerion looks closer
+
+Aerion catches both disturbances. It marks a short awake period at 07:16 and a longer awake block from 09:26 to 09:58. That matches the raw motion and heart rate much better than Mi's single 4-minute wake-up.
+
+It also keeps calling the 08:33 to 09:13 stretch REM. The raw data there has movement bursts and heart rate swings from 60 to 86 bpm, which looks more REM-like than the solid Light block Mi Fitness shows after 08:49.
+
+The early night also mostly lines up. Both agree on quiet NREM sleep with steady heart rate, and both put the deepest-looking sleep in the early and middle parts of the night.
+
+### Where Aerion still gets wobbly
+
+Aerion's final 6-minute REM block from 09:58 to 10:04 is the weakest call on the graph. Coming immediately after a 32-minute awakening, it looks more like dozing or restlessness before getting out of bed. Mi's Light label fits that ending better.
+
+Aerion's 30% REM share is also on the high side. Mi's 19% is closer to a typical adult share, though both numbers are estimates.
+
+And the biggest uncertainty is still Deep versus Light. Raw motion and heart rate can tell you when sleep is quiet and stable. They cannot see slow-wave brain activity. Aerion's 32% Deep and Mi's 39% Deep both feel high, and neither can be confirmed from the raw file.
+
+### So who was closer?
+
+According to the raw watch signals, Aerion was closer on the things the watch can actually expose: wakefulness, restlessness, and the late REM-like stretch. Mi Fitness produced a cleaner, more optimistic story with a much higher Deep sleep share and almost no awake time. That fits the usual pattern for consumer sleep trackers. Sleep and wake timing are decent; exact stage percentages are the fuzzy part.
+
+This is one night, one watch, and no PSG. It is not proof that my model beats Xiaomi's. What it does show is the difference between a proprietary algorithm and one I can inspect, version, and test against the raw file. I can see exactly where Sleep v1.2 is confident, where it is probably wrong, and why. That transparency is the part I actually care about.
+
+## What I Learned From Part 3
+
+**Being fit is a recovery problem too.** I started this project wanting a bigger live heart rate number while I pedaled. The sleep model is the feature that actually changed how I look at a bad training day. If my resting heart rate is up and sleep is messy, the answer is usually not "push harder".
+
+**A model is only as honest as its evaluation.** I could have stopped at v1.1 and shown a chart that looked fine. Testing against actual watch recordings exposed a boundary mismatch that mattered. The fix was not a fancier model. It was making the training data match the real input.
+
+**On-device ML does not need a giant dependency.** A gzipped 388 KB asset, a small pure-Kotlin tree walker, and a Viterbi decoder are enough to label sleep stages offline. The repo is lighter for it, the privacy story is simpler, and the app works without a network.
+
+**Label estimates as estimates.** This started as a UI rule and turned into a design rule. The app separates measured samples, derived metrics, and model predictions because mixing them together is how fitness apps turn guesses into guilt.
+
+Part 1 was getting the data. Part 2 was building the cockpit. Part 3 was making the data useful and trying not to lie about it. The last piece is the bike itself. Part 4 is the ESP32 smart-bike build, and it is planned as the hardware finale once the sensor is on the bike and I have finished pretending I know how to solder. The code and research reports are on [GitHub](https://github.com/YuZaGa/Aerion).

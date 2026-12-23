@@ -1,0 +1,192 @@
+---
+title: "Aerion Part 2: One Day of Vibecoding Turned My Dumb Bike Into a Dashboard"
+date: "2026-12-06"
+summary: "One day of vibecoding, a pile of cleanup, and a local-first Android cockpit for my indoor bike."
+tags: ["Android", "Health"]
+excerpt: "In Part 1 I got live heart rate off a $20 watch. Great. Now I had a number changing every second and nowhere useful to look at it. Part 2 is about the day of vibecoding that turned that stream into Aerion: a local-first Android cycling cockpit with live zone coaching, GPX routes, crash-safe ride checkpoints, history, and exports. It also covers what the coding agent got right, what it confidently got wrong, and why local-first is the most relaxing architectural decision I made."
+featured: false
+coverImage: "/images/aerion/ride-cockpit.png"
+related:
+  - "aerion-part-1-getting-heart-rate-from-a-20-dollar-watch"
+  - "aerion-part-3-training-and-sleep-model"
+  - "aerion-part-4-esp32-smart-bike-coming-soon"
+  - "cipherwallet-card-vault-without-internet"
+---
+
+# Aerion Part 2: One Day of Vibecoding Turned My Dumb Bike Into a Dashboard
+
+In Part 1, I got a live heart rate stream off a three-year-old Redmi Watch 2 Lite. I had proved the watch could send me one reading per second. I felt very clever. Then I sat there staring at a raw stream and realized I had built a very expensive way to watch a number change.
+
+What I actually wanted was a cycling cockpit. Big heart rate readout. Target zone gauge. Timer, graph, routes, resistance levels, and an app that keeps my data on my phone instead of asking me to make an account so a startup can watch me pant in Zone 2.
+
+That is where the vibecoding came in. I opened a new Android project, gave a coding agent a long description of the app I wanted, and spent a day turning the BLE stream into the first usable version of **Aerion** ([GitHub](https://github.com/YuZaGa/Aerion)). The rest of the week was fixing the things it confidently invented. Worth it? Yes. Would I trust an agent to build a medical device unattended? Absolutely not.
+
+## The Problem: A Heartbeat With Nowhere to Go
+
+The heart rate stream from Part 1 lived in Kotlin state flows inside a BLE client. That is great for a demo and useless on a bike. During a ride I need to see BPM from a meter away, know whether I am below, inside, or above my target range, and stop fiddling with menus while my legs are moving.
+
+I also did not want the usual cycling app experience. Most connected fitness apps want an account, a cloud sync, a subscription, and access to Bluetooth plus location plus notifications plus my firstborn child. I wanted something closer to a calculator: it does one job, it is fast, it works offline, and it does not think about me after I close it.
+
+The plan was simple. Keep everything on the device. Store rides in local SQLite. Use Jetpack Compose so I can iterate on screens quickly. Feed the live watch stream into the UI. No backend, no login screen, no analytics.
+
+That last part made every other decision easier.
+
+## The One Day of Vibecoding
+
+I want to be honest about what a day of vibecoding looked like. It is not a magic button that produces a finished app while you make coffee. It is closer to hiring a very fast junior developer who has read the entire internet, never gets tired, and occasionally invents an API that does not exist with total confidence.
+
+I spent the day describing screens, data shapes, and behavior in detail. The agent generated Compose layouts, navigation, database tables, state holders, charts, and enough Material 3 boilerplate to fill a small warehouse. It wrote ten screens faster than I could have sketched them on paper. It also wrote things that looked right and were not, which is where the rest of the project went.
+
+The parts where it helped most were the boring parts:
+
+- Compose screen scaffolding and navigation.
+- Reusable cards, buttons, gauges, and chart wrappers.
+- SQLite tables and query functions.
+- State wiring between screens.
+- Routine formatting and repetitive UI states.
+
+The parts where I had to slow down were the parts that mattered:
+
+- The BLE connection lifecycle and reconnection behavior.
+- Domain logic like zones, cardiac drift, and load estimates.
+- Data validation on load.
+- Crash-safe storage when Android kills the process.
+- Making sure the UI labeled estimates as estimates.
+- Anything that could quietly show a confident wrong number.
+
+The agent can write ten screens in an afternoon. It cannot tell you that a pretty graph is lying.
+
+## The Ride Cockpit
+
+The first screen that felt worth the trouble was the ride cockpit.
+
+![Aerion ride cockpit](/images/aerion/ride-cockpit.png)
+
+The layout is built for a tablet mounted on a handlebar or a phone on a trainer. In the middle is the live BPM readout. Around it are the target range and zone gauge, elapsed time and laps, and an HR trace that shows whether I am drifting upward during the session. If I wander out of my target zone, the watch can buzz and the phone can alert me. I added manual resistance levels with shift coaching because the bike has resistance settings and it helps to have a target sequence instead of randomly twisting a knob until it feels bad.
+
+The feature I did not know I wanted was the route map. Aerion includes dark OpenStreetMap tiles with follow-zoom and a multi-GPX route library. There is a built-in Paris Seine riverside demo route. I am pedaling on a stationary bike in a room. The bike does not move. And yet watching a little dot inch along the Seine makes me pedal harder. I am not going to pretend that is not a bit ridiculous. It works.
+
+The whole ride screen is driven by one source of truth: the live stream from the BLE client. Connection state and live stats are flows. The cockpit observes them and updates. When the stream drops, the UI can say so instead of freezing on a stale number, which is important because a stale heart rate on a workout screen is worse than no heart rate.
+
+## Crash-Safe Checkpoints, Because Android Kills Things
+
+Halfway through building the cockpit I remembered the most annoying fact about Android: the operating system can kill a background process whenever it feels like it, and it does not care that I was forty minutes into a ride.
+
+Most hobby workout apps handle this by losing your session and letting you feel like a fool. I did not want to build that feature.
+
+So Aerion writes a small checkpoint while a ride is in progress. The `ActiveRideStore` takes a snapshot of the session and writes it to a temp file using a compact binary format. Then it deletes the previous file and renames the temp file into place. In plain English, it does a tiny atomic swap so a crash in the middle of a save does not leave a half-written ride file.
+
+The snapshot includes the important state of a ride: start time, accumulated time, elapsed seconds, time below, in, and above target, target low and high BPM, resistance level, route id, completed distance, route starting distance, and the heart rate samples collected so far. On load it checks the format version, sample count, timestamp sanity, and BPM bounds. If the file looks wrong, it throws it away and starts clean instead of crashing on launch. When a ride is finished or discarded, the checkpoint is cleared.
+
+It is the least glamorous feature in the app and probably the one that has saved me the most frustration. The best workout feature is the one that does not lose the workout because I checked a message.
+
+## What Vibecoding Built, and What I Had to Fix
+
+Here is my honest summary of the build.
+
+<table>
+  <thead>
+    <tr>
+      <th>Area</th>
+      <th>What vibecoding did well</th>
+      <th>What needed human attention</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>Compose UI</td>
+      <td>Generated screens, cards, themes, navigation, and reusable components quickly</td>
+      <td>Fixing layout overflow on tablets and making the cockpit readable from a distance</td>
+    </tr>
+    <tr>
+      <td>Local SQLite</td>
+      <td>Schemas, CRUD helpers, and query wiring</td>
+      <td>Choosing stable IDs, migration thinking, validating data on import, and keeping backup semantics sane</td>
+    </tr>
+    <tr>
+      <td>BLE integration</td>
+      <td>Boilerplate around state holders and connection UI</td>
+      <td>Auth flow, reconnects, chunked packets, and keeping the stream alive through Android's lifecycle</td>
+    </tr>
+    <tr>
+      <td>Analytics</td>
+      <td>Chart rendering and helper functions</td>
+      <td>Formulas, units, edge cases, and making sure estimated metrics are labeled as estimates</td>
+    </tr>
+    <tr>
+      <td>Crash safety</td>
+      <td>Suggested a checkpoint file and snapshot model</td>
+      <td>Atomic rename behavior, validation on load, corrupt-file handling, and clearing on finish or discard</td>
+    </tr>
+    <tr>
+      <td>Local-first guarantees</td>
+      <td>No network dependencies in the generated code</td>
+      <td>Auditing dependencies and making sure feature work did not sneak in a sync or cloud call</td>
+    </tr>
+  </tbody>
+</table>
+
+One rule became non-negotiable while reviewing generated code: never let an estimate look like a measurement. The numbers I care about are heart rate samples, zone time, elapsed time, and saved samples. Those are measured or derived directly from the stream. TRIMP is an estimate. Cardiac drift is an approximation. Sleep stages are model predictions. The UI has to say which is which. That is a product rule as much as a technical one.
+
+I also checked every number that went into a chart. Vibecoding is great at making something that renders. It is not a substitute for checking whether the thing being rendered is true.
+
+## History, Exports, and Not Trapping Your Data
+
+A local-first app has an obvious risk: if everything stays on the phone, losing the phone should not mean losing years of data. So Aerion includes a history screen with saved rides and detail views, search and filtering, decoded watch workouts with GPS and per-second data, and exports.
+
+The export options cover different levels of nerdery:
+
+- CSV export for spreadsheets and quick analysis.
+- FIT export and import for standard fitness tools.
+- Full JSON backup and restore with a versioned schema. It includes rides, health summaries, one-minute samples, sleep sessions and stages, check-ins, and decoded watch workouts.
+- Health Connect exports for Android's health platform when I want to share data with another app.
+- A coach snapshot export for getting a quick summary of training state out of the app.
+
+The JSON backup schema has a `privacy` field that tells the truth out loud: it contains local health data, and the watch auth key is not included. I don't want a backup file to quietly carry the credential that lets someone connect to my watch. Exporting data is how local-first stays a feature instead of becoming a tiny prison.
+
+## The Stack, Briefly
+
+<table>
+  <thead>
+    <tr>
+      <th>Layer</th>
+      <th>Choice</th>
+      <th>Why</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>UI</td>
+      <td>Kotlin, Jetpack Compose, Material 3</td>
+      <td>Fast iteration, good tablet layouts, native Android feel</td>
+    </tr>
+    <tr>
+      <td>Watch connection</td>
+      <td>Standalone BLE client for the Redmi Watch 2 Lite</td>
+      <td>Live 1 Hz heart rate and health history sync without a companion cloud</td>
+    </tr>
+    <tr>
+      <td>Storage</td>
+      <td>On-device SQLite</td>
+      <td>No accounts, no server, works offline</td>
+    </tr>
+    <tr>
+      <td>Analytics</td>
+      <td>Pure Kotlin calculations</td>
+      <td>Deterministic, testable, no server round trips</td>
+    </tr>
+    <tr>
+      <td>Exports</td>
+      <td>CSV, FIT, versioned JSON backup, Health Connect</td>
+      <td>My data can leave when I want it to</td>
+    </tr>
+  </tbody>
+</table>
+
+## What's Still Missing
+
+The obvious missing piece is the bike. Aerion gets heart rate from the watch. My indoor bike still doesn't tell the phone anything about what the bike is doing. That is the ESP32 chapter, and it is planned for Part 4. I want to be clear that it is a future build, not something hiding in the repo. The app works now with the watch stream, and the smart-bike hardware comes later.
+
+The other missing piece is meaning. A screen full of numbers is nice, but it does not tell me whether I am actually getting fitter or sleeping worse. That is Part 3: HR zones, TRIMP, cardiac drift, weekly load, and the on-device sleep staging model I had to train twice because the first version was confidently wrong about when I fell asleep.
+
+For now, Part 2 did its job. One day of vibecoding plus a pile of very necessary corrections turned a raw watch stream into a cockpit I actually enjoy opening before a ride. The code is on [GitHub](https://github.com/YuZaGa/Aerion).

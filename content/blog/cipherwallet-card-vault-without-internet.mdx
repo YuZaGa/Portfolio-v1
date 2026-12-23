@@ -1,0 +1,246 @@
+---
+title: "CipherWallet: I Built a Card Vault That Isn't Allowed to Call Home"
+date: "2026-11-20"
+summary: "A local-only Android card vault with no internet permission, fail-closed encryption, encrypted backups, and a decoy vault."
+tags: ["Android", "Security"]
+excerpt: "Every wallet app I tried wanted an account, cloud sync, and analytics before it would hold a card number. So I built CipherWallet: a native Android card vault in Kotlin and Jetpack Compose with no internet permission, fail-closed SQLCipher encryption, Argon2id-wrapped keys, a real decoy vault, encrypted .cwv backups, and tests that try to break all of it. A third-party security audit is the next milestone on the list."
+featured: true
+homeFeatured: true
+coverImage: "/images/cipherwallet/cover.png"
+related:
+  - "aerion-part-1-getting-heart-rate-from-a-20-dollar-watch"
+  - "how-i-accidentally-leaked-my-gemini-api-key-and-what-i-learned"
+  - "loopback-ai-local-job-autofiller-and-tracker"
+  - "how-i-analyzed-a-decade-of-exam-papers-with-ai-and-built-a-better-way-to-practice"
+---
+
+# CipherWallet: I Built a Card Vault That Isn't Allowed to Call Home
+
+Every wallet app I opened started with the same choreography. Create an account. Enable cloud sync. Accept analytics. Maybe allow notifications. Then, if I was a good user and clicked the right buttons, it would let me store a card number.
+
+I kept thinking about how much trust that requires. My card number and CVV are small pieces of data. They do not need a server. They do not need a product team. They definitely do not need a growth dashboard. They need to sit quietly on my phone behind a lock, and they need the app to shut up.
+
+So I built **CipherWallet** ([GitHub](https://github.com/YuZaGa/CipherWallet)). It is an offline, local-only card vault for Android, written in Kotlin and Jetpack Compose. SQLCipher, Android Keystore, `BiometricPrompt`, the backup file picker, and lifecycle locking live directly in Android APIs instead of getting passed across a JavaScript bridge. The safest network request is the one the app is incapable of making.
+
+CipherWallet is a personal project, not an audited banking product, and that distinction matters. The security claims in this post have code and tests behind them, not just a nice README.
+
+## The Problem With "Secure" Wallet Apps
+
+"Secure" means nothing until you say secure against what. Anyone can put a padlock icon on a screen. Most apps do, right next to the "Sync with the cloud" button.
+
+For CipherWallet, I care about a few realistic attackers:
+
+<table>
+  <thead>
+    <tr>
+      <th>Threat</th>
+      <th>What I want to stop</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>Stolen or briefly unlocked phone</td>
+      <td>Someone opening the app, snooping around, or trying PINs until it opens</td>
+    </tr>
+    <tr>
+      <td>App switcher, screenshots, screen recording</td>
+      <td>Card numbers showing up in a recents preview or a random screen recording</td>
+    </tr>
+    <tr>
+      <td>Device file extraction and backups</td>
+      <td>Someone pulling the database file, app preferences, or a system backup and reading it on a laptop</td>
+    </tr>
+    <tr>
+      <td>The cloud</td>
+      <td>A server breach, a misconfigured bucket, or a privacy policy changing after I already typed my CVV</td>
+    </tr>
+    <tr>
+      <td>Third-party SDKs</td>
+      <td>Some dependency reading my clipboard or screen because its analytics team was "curious"</td>
+    </tr>
+    <tr>
+      <td>Physical coercion</td>
+      <td>Someone forcing me to unlock the vault and hand over the cards</td>
+    </tr>
+  </tbody>
+</table>
+
+I am not claiming to beat a compromised operating system, a rooted device with a kernel hook, or a government-grade hardware attack. A local app can't fix that. The plan is to shrink the attack surface until the app is boring: encrypted local files behind a PIN or biometric prompt, with no network path out.
+
+The cloud problem is the easiest to explain and the most annoying to see ignored. If I store a card in a company's database, every policy change, every acquisition, every intern with production access, and every leaked backup becomes my problem. I don't need a startup's growth team to know my CVV. I don't even want my CVV to know my CVV.
+
+## First Move: No Internet Permission, No Network Surface
+
+On Android, an app without the `INTERNET` permission cannot open sockets. Not "shouldn't", not "promises not to", cannot. So the manifest simply does not ask for it.
+
+The app also turns off the other doors that look innocent until they leak: cleartext traffic is disabled, system backup is off, and cloud backup and device transfer rules exclude every app data domain. There are no networking, analytics, or crash-reporting dependencies in the build. The only third-party libraries are local ones: SQLCipher for the encrypted database, BouncyCastle for Argon2id, and AndroidX for Compose, SQLite, lifecycle, and biometrics.
+
+```xml
+<application
+    android:allowBackup="false"
+    android:dataExtractionRules="@xml/data_extraction_rules"
+    android:fullBackupContent="false"
+    android:usesCleartextTraffic="false">
+```
+
+That turns "we will never upload your cards" from a marketing sentence into a build property. It is the kind of security feature I like because forgetting to click a privacy toggle can't disable it. The capability is gone from the manifest. It does not make the app invisible to the rest of Android, of course: intents, content providers, NFC, ADB, and a compromised OS are separate surfaces. It means this process cannot open a socket.
+
+## The Key Should Not Be Your PIN
+
+A 6-digit PIN has one million possible values. Encrypting a database directly with a PIN is not encryption. It's a speed bump with a six-digit keypad. Anyone with the database file can try keys offline and go make a coffee.
+
+CipherWallet generates a random 256-bit database key. That key is wrapped with a key encryption key derived from the PIN using **Argon2id**, memory-hard by design: 64 MiB of memory, 3 iterations, 1 lane, and a random 16-byte salt. The wrapped key is stored with AES-256-GCM, so tampering with it fails instead of quietly producing garbage.
+
+One nuance before moving on: SQLCipher does its own key derivation over the database passphrase, with a per-database salt. In SQLCipher 4 the defaults are PBKDF2-HMAC-SHA512 with 256,000 iterations for the passphrase KDF and AES-256-CBC plus HMAC-SHA512 for pages. So the database file is not one giant AES-GCM blob encrypted directly with that 256-bit key. Argon2id protects the key at rest, and SQLCipher adds its own KDF layer when opening the database.
+
+```kotlin
+const val ARGON2_MEMORY_KIB = 65_536
+const val ARGON2_ITERATIONS = 3
+const val ARGON2_PARALLELISM = 1
+```
+
+The key-wrap record stores the KDF name and its parameters alongside the wrapped key, which means future cost increases can be migrated. Existing PBKDF2 key wraps are unwrapped once and transparently re-wrapped with Argon2id on first successful unlock, so nobody has to export and re-import their vault to get the upgrade.
+
+PIN guessing at the UI is also throttled. Five wrong attempts trigger a 30-second lockout. The next failures double the delay to one minute, two minutes, four minutes, and a five-minute cap. The counter persists across app restarts and is shared across both vault slots, so closing and reopening the app or trying the other PIN doesn't reset it.
+
+A 6-digit PIN has a specific threat model. The UI lockout lives in app-private preferences, so someone with file access can edit those preferences before brute-forcing the wrapped key offline. The real offline barrier is Argon2id's cost over a 10^6 PIN space, a usability tradeoff rather than a high-entropy password. A longer passphrase option belongs on the roadmap. The 6-digit PIN is what makes an everyday phone vault quick to open, and it is not meant to replace a hardware security module.
+
+## SQLCipher Fail-Closed: The Part That Scared Me Most
+
+The key question for any encrypted vault is whether the encryption is actually on. A database layer that silently falls back to plaintext looks completely normal until you open the file on a laptop and see readable card numbers.
+
+`VaultDatabase.kt` opens the database through SQLCipher for Android and verifies encryption on every open. First it asks SQLite for `PRAGMA cipher_version`. If the answer is empty, it refuses to continue. Then it checkpoints the write-ahead log, reads the first 16 bytes of the actual database file, and throws if the file starts with the plaintext header `SQLite format 3`.
+
+```kotlin
+if (version.isEmpty()) {
+    throw DatabaseSecurityException("SQLCipher is not active")
+}
+
+if (String(header, Charsets.US_ASCII).startsWith(SQLITE_PLAINTEXT_HEADER)) {
+    throw DatabaseSecurityException("Database file is plaintext SQLite")
+}
+```
+
+SQLCipher has another fun sharp edge. It zeroes out the passphrase array you hand it, which broke the biometric enrollment path because enrolling biometrics wraps the same in-memory database key while the vault is unlocked. The fix is small and important: pass a copy into SQLCipher and keep the caller's key intact.
+
+The instrumented tests now prove the parts I actually care about on a real Android device. They check that SQLCipher reports a version, that the database file on disk has no plaintext SQLite header, that a card number and title do not appear anywhere in the database or its companion files, that the wrong key fails, that a plaintext database file is rejected, and that the correct key reopens the vault. That is much better than a fancy README badge.
+
+## The Decoy Vault Had to Be Real, Not a Button
+
+The decoy idea is simple to describe and hard to do well. One PIN opens a boring, believable vault with a couple of low-value cards. Another PIN opens the real vault. If someone grabs my phone and forces me to open the app, I hand over the decoy.
+
+The decoy is implemented end to end. It has its own encrypted database (`cipherwallet_decoy.db`), its own wrapped key and preferences under a `decoy_` prefix, and its own Android Keystore alias. Unlocking checks both slots whenever a decoy exists, so a wrong PIN does not trivially reveal whether there is no second vault or whether the PIN belongs to the other one based on how much work was performed.
+
+The details are where a decoy either holds up or becomes a target:
+
+- A decoy PIN cannot equal the real PIN, and PIN changes enforce the same rule in both directions.
+- Enabling a decoy disables biometric unlock for the real vault and removes its Keystore entry. A forced fingerprint cannot open the real vault while the decoy exists.
+- The decoy can enroll its own biometrics separately, while the real vault's biometrics stay disabled for as long as a decoy exists.
+- Inside the real vault, Settings shows decoy management. Inside the decoy, the decoy row does not exist and Settings looks like a normal single-vault install.
+- Wiping from the real vault deletes both slots. Wiping from the decoy only wipes the decoy and returns to the unlock screen.
+
+The decoy is best-effort. Both vaults live in the same app sandbox and storage layout, so it is a local feature rather than a defense against forensic analysis of flash storage or a compromised operating system.
+
+## Backups That Aren't a Polite Alert
+
+An encrypted vault that cannot be backed up is just a very secure way to lose your data when your phone falls in a river.
+
+CipherWallet's backup format is a password-protected `.cwv` file chosen through Android's file picker. Version 3 uses Argon2id and AES-256-GCM. The header data is bound into the encryption as additional authenticated data, covering the format name, version, KDF name, and KDF parameters. The 4 MiB size cap is enforced on the raw input bytes before JSON parsing or key derivation, and the app also checks parameter bounds, IV and salt lengths before doing anything expensive with its memory.
+
+Creating a new backup requires a password of at least 12 characters and asks for confirmation before replacing the current vault. Legacy version 2 backups, which used PBKDF2 and AES-256-GCM, still restore. The backup includes the encrypted items, including card fields, records, paid state, and lost-card state. The watch-out is the same as any password-protected backup: nobody can recover a forgotten backup password, because there is no server pretending to be a helpful wizard.
+
+Lost-card flags live inside each encrypted `VaultItem`, not in plaintext `SharedPreferences`, so they stay protected and travel with backups. Existing installs migrate once on launch and remove the plaintext key if it is present.
+
+## The Everyday Stuff That Makes It Feel Like an App
+
+Security work got most of my attention, but the whole point of a vault is using it without wanting to throw the phone across the room.
+
+The vault now starts empty. No demo cards, no fictional placeholder holder name, no fake balances. The dashboard shows counts, protection status, upcoming dues driven by bill days, and filter chips for cards and records. The add-item flow has dedicated card, note, and ID forms with real validation for card number, expiry, CVV, ATM PIN, and network detection. Records keep dynamic fields of type text, secret, or note. You can edit existing items too, and editing preserves theme, paid and lost flags, and creation time instead of quietly resetting them.
+
+Blank bank, phone, network, address, and notes fields stay blank instead of turning into weird fake text on the detail screen. Emergency support calling is disabled when no support phone number is saved, which seems obvious until you see a mock screen happily trying to dial a placeholder number. Marking a card as paid or lost clears it from Upcoming Dues, and the emergency screen lists real cards from the vault with one-tap lost/restore actions.
+
+A few more details that matter when the app is actually on a phone:
+
+- `FLAG_SECURE` on the window blocks screenshots and recent-task previews, and a privacy shield covers the app when it goes to the background. On rooted or hooked devices, and on some OEM or Android builds, screen protection can still be bypassed, so treat it as a speed bump rather than a guarantee.
+- Auto-lock works when the app leaves the foreground and after foreground inactivity, with 15-second, 30-second, 1-minute, and 5-minute options. Typing on the keyboard counts as activity, so the app doesn't lock while I'm mid-edit.
+- Clipboard copies are marked sensitive on Android 13+, clear after 15 seconds, and clear immediately on lock or wipe. The timed clear only wipes the clipboard if our clip is still there, so copying something else afterward does not get clobbered.
+- Biometric unlock is optional. It uses a per-use Keystore key bound to `BIOMETRIC_STRONG`, invalidated when biometric enrollment changes, StrongBox when the device has it, an unlocked-device requirement on API 28+, and `BiometricPrompt` with a `CryptoObject`. It is off by default.
+
+<div className="flex flex-wrap justify-center gap-4 my-8">
+  <figure className="m-0 text-center">
+    <img src="/images/cipherwallet/vault.png" alt="CipherWallet vault dashboard" className="w-[190px] max-w-full rounded-xl border border-gray-700" />
+    <figcaption className="mt-2 text-xs font-mono opacity-70">Vault dashboard</figcaption>
+  </figure>
+  <figure className="m-0 text-center">
+    <img src="/images/cipherwallet/add-item.png" alt="CipherWallet add item form" className="w-[190px] max-w-full rounded-xl border border-gray-700" />
+    <figcaption className="mt-2 text-xs font-mono opacity-70">Validated add item form</figcaption>
+  </figure>
+  <figure className="m-0 text-center">
+    <img src="/images/cipherwallet/backup.png" alt="CipherWallet backup and recovery screen" className="w-[190px] max-w-full rounded-xl border border-gray-700" />
+    <figcaption className="mt-2 text-xs font-mono opacity-70">Backup and recovery</figcaption>
+  </figure>
+  <figure className="m-0 text-center">
+    <img src="/images/cipherwallet/decoy.png" alt="CipherWallet decoy vault setup sheet" className="w-[190px] max-w-full rounded-xl border border-gray-700" />
+    <figcaption className="mt-2 text-xs font-mono opacity-70">Decoy vault setup</figcaption>
+  </figure>
+</div>
+
+## What Is Implemented and Tested
+
+Here is the short version of what is implemented and tested.
+
+<table>
+  <thead>
+    <tr>
+      <th>Area</th>
+      <th>What is in the code</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>Database encryption</td>
+      <td>SQLCipher for Android with a random 256-bit key. Every open runs <code>PRAGMA cipher_version</code>, checkpoints WAL, and rejects a plaintext <code>SQLite format 3</code> header. Instrumented tests prove encrypted on-disk storage, no plaintext leaks, wrong-key rejection, and fail-closed behavior.</td>
+    </tr>
+    <tr>
+      <td>PIN key wrapping</td>
+      <td>Argon2id at 64 MiB, 3 iterations, 1 lane, random 16-byte salt, AES-256-GCM key wrapping, persisted lockout schedule, and transparent upgrade from legacy PBKDF2 wraps.</td>
+    </tr>
+    <tr>
+      <td>Backup and restore</td>
+      <td>Version 3 <code>.cwv</code> files: Argon2id plus AES-256-GCM with authenticated KDF and version header data, 12-character minimum password, 4 MiB cap, overwrite confirmation, and legacy v2 restore support.</td>
+    </tr>
+    <tr>
+      <td>Decoy vault</td>
+      <td>Separate encrypted database, wrapped key, preferences, and Keystore alias. Cross-slot PIN collisions are blocked. Real-vault biometrics are disabled while a decoy exists. The decoy UI hides decoy controls, and wipe is isolated by slot.</td>
+    </tr>
+    <tr>
+      <td>Screen, auto-lock, clipboard</td>
+      <td><code>FLAG_SECURE</code>, background privacy shield, configurable auto-lock including keyboard activity, sensitive clipboard marking, 15-second auto-clear, and immediate clear on lock or wipe.</td>
+    </tr>
+    <tr>
+      <td>Tests, docs, and CI</td>
+      <td><code>docs/THREAT_MODEL.md</code>, 29 passing JVM unit tests, 6 passing instrumented tests on a physical device, and GitHub Actions CI running JVM tests and building the debug APK.</td>
+    </tr>
+  </tbody>
+</table>
+
+## Current Limitations
+
+A few limits matter before anyone treats this like a bank app:
+
+- **No third-party audit yet.** The tests here were written by the same person who wrote the code. They catch regressions and prove behavior, but they are not an independent review.
+- **The 6-digit PIN is the offline barrier.** The UI lockout can be bypassed with app-private file access. Argon2id makes offline guessing expensive, but a million-value PIN space is not a high-entropy password. A longer passphrase option is not implemented yet.
+- **No PIN recovery.** Forget the PIN and the database key cannot be unwrapped. There is no backdoor and no server reset.
+- **Biometrics depend on the device.** Unlock needs strong biometrics and enrollment in Settings. Real-vault biometrics are disabled while a decoy exists, though the decoy can enroll its own.
+- **The decoy is best-effort.** Both vaults live in the same app sandbox and storage layout, so forensic analysis of storage or a compromised OS is out of scope.
+- **Device security still matters.** A rooted, debug-enabled, or compromised phone can weaken the sandbox and Keystore guarantees. There is no root detection, Play Integrity, or anti-tampering.
+- **Auto-lock is a convenience layer.** Someone using your unlocked phone can see what is on screen while the app is open. It does not stop a malicious accessibility service or keyboard.
+- **Debug builds are not hardened.** The release build uses R8 minification, resource shrinking, a dedicated signing key, and arm64-v8a only. Debug builds are for development.
+
+The app is a personal project, not a formally audited banking product or password manager.
+
+## The Takeaway
+
+CipherWallet started with a simple question: what would a card vault look like if it assumed the network was hostile? The answers kept making the app simpler. Strip the internet permission. Generate the key locally. Wrap it with Argon2id. Put the key behind a biometric prompt or a throttled PIN. Encrypt the database and fail closed if the encryption is not real. Hide the screen in the app switcher. Make deleting the key the panic button. Give the decoy its own database, key, and settings instead of drawing a fake screen.
+
+Security is mostly a list of things your app cannot do. The first line of CipherWallet is making sure it can't call home. The second line is proving the lock works with tests that try to break it on a real device. The code is on [GitHub](https://github.com/YuZaGa/CipherWallet), with the threat model and the test suite in the repo. A third-party security review is the next milestone on the list.
