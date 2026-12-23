@@ -6,32 +6,14 @@ import { motion } from "framer-motion";
 export default function ContactPage() {
     const [status, setStatus] = useState<"idle" | "submitting" | "success" | "error">("idle");
 
-    const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
+    const handleSubmit = (e: React.FormEvent<HTMLFormElement>) => {
         e.preventDefault();
-        setStatus("submitting");
 
-        const form = e.currentTarget;
-        const formData = new FormData(form);
-
-        try {
-            const response = await fetch("https://formspree.io/f/mbdapjbz", {
-                method: "POST",
-                body: formData,
-                headers: {
-                    Accept: "application/json",
-                },
-            });
-
-            if (response.ok) {
-                setStatus("success");
-                form.reset();
-            } else {
-                setStatus("error");
-            }
-        } catch (error) {
-            console.error("Form submission error:", error);
-            setStatus("error");
-        }
+        // The original Formspree endpoint was removed for the open-source release.
+        // Wire this up to your own form backend (API route, Resend, your own Formspree form, etc.)
+        // and set status to "success" / "error" based on the response.
+        console.warn("Contact form submission is not wired to a backend.");
+        setStatus("error");
     };
 
     return (

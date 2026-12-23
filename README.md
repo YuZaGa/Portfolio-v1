@@ -170,8 +170,9 @@ Two personal integrations were intentionally removed for this standalone release
 
 1. **Visitor counter** — the original Supabase-backed `/api/views` endpoint and `@supabase/supabase-js` dependency were removed. `components/Footer.tsx` now renders `VISITOR_COUNT_PLACEHOLDER` (2,000) and includes a comment where a custom counter can be wired in.
 2. **Resume download** — the original Google Drive link was removed from `components/Hero.tsx`. The button is rendered as a disabled placeholder with a comment; put your PDF in `public/` and restore the link to enable it.
+3. **Contact form** — the original Formspree endpoint was removed from `app/contact/page.tsx`. The terminal form and validation UI remain, but submitting currently logs a warning and shows the error state until you connect your own backend and update the handler (see the comment there).
 
-Everything else matches the archived `/v1` experience, including the contact form (which still posts to the original Formspree form — replace the endpoint in `app/contact/page.tsx` if you deploy your own copy).
+Everything else matches the archived `/v1` experience.
 
 ## Deployment
 
