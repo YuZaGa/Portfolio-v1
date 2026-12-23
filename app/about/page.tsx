@@ -104,11 +104,11 @@ export default function About() {
                                 <div className="mt-6 md:mt-auto flex flex-col md:flex-row items-center md:items-start gap-6">
                                     <div className="w-32 h-32 md:w-36 md:h-36 shrink-0 border-4 border-primary shadow-[0_0_10px_rgba(255,215,0,0.5)] rounded overflow-hidden bg-white dark:bg-black relative">
                                         <Image
-                                            src="/images/pixel-cat-avatar.svg"
-                                            alt="Pixel cat avatar"
+                                            src="/images/avatar-pixel.webp"
+                                            alt="Pixel art portrait of Yumn Gauhar"
                                             fill
                                             unoptimized={true}
-                                            className="object-cover [image-rendering:pixelated]"
+                                            className="object-cover object-top"
                                         />
                                     </div>
                                     <div className="flex flex-col text-center md:text-left flex-1 min-w-0">
